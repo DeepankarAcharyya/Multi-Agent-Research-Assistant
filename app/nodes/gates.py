@@ -2,7 +2,7 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from app.state import DesignState, TopicStatus, topic_by_id
+from app.state import DesignState, Option, TopicStatus, topic_by_id
 from app.trace import traced_node, get_tracer
 
 MIN_RATIONALE_CHARS = 10
@@ -106,3 +106,35 @@ def decision_gate(state: DesignState, config: Any) -> dict:
             rationale = str(follow_up or "").strip()
 
     return {"user_choice": choice, "user_rationale": rationale}
+
+
+def switch_choice_from_reply(reply: str, options: list[Option]) -> str | None:
+    """Return the option the user switched to, or None if they confirmed.
+
+    Longest name first so 'Postgres read replica' wins over 'Postgres'.
+    """
+    text = (reply or "").lower()
+    if not text:
+        return None
+    for option in sorted(options, key=lambda o: -len(o.name)):
+        if option.name.lower() in text:
+            return option.name
+    return None
+
+
+@traced_node("challenge_gate")
+def challenge_gate(state: DesignState, config: Any) -> dict:
+    """Interrupt 3 of 3. The user confirms or switches after the push-back."""
+    reply = interrupt(
+        {
+            "awaiting": "challenge_response",
+            "prompt": "Confirm, or name a different option.",
+            "challenge": state.get("challenge_text"),
+            "options": [o.model_dump() for o in state["current_options"]],
+            "current_choice": state.get("user_choice"),
+        }
+    )
+    switched = switch_choice_from_reply(str(reply or ""), state["current_options"])
+    if switched and switched != state.get("user_choice"):
+        return {"user_choice": switched}
+    return {}
