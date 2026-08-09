@@ -25,7 +25,8 @@ Explicitly **not** in this plan, each deferred to a later one:
 - **Never pass `thinking={"type": "enabled", "budget_tokens": N}`.** Removed on this model — control depth with `output_config={"effort": ...}` instead. Thinking is on by default on `claude-opus-5`; `max_tokens` caps thinking *plus* response text, so keep `max_tokens` at 16000 or higher.
 - **No assistant-turn prefills.** They return 400. Structured output is done with `.with_structured_output(Model)`.
 - **All Pydantic models are Pydantic v2** (`model_validate`, `model_dump`, `field_validator`).
-- **Node signature is `(state: DesignState, config: RunnableConfig) -> dict`.** Nodes return partial state updates, never the whole state.
+- **Node signature is `(state: DesignState, config: RunnableConfig | None = None) -> dict`.** Nodes return partial state updates, never the whole state.
+  **The annotation is load-bearing, not decoration.** LangGraph injects the runtime config only into a parameter it can positively identify as `RunnableConfig | None` (or one left unannotated). Typing it `config: Any` compiles, passes every direct-call unit test, and then silently receives `None` for every node once the graph runs — which means `get_tracer(config)` returns the null tracer and no spans are ever written end to end. This was found the hard way in Task 18; import `RunnableConfig` from `langchain_core.runnables` in every node module.
 - **The tracer is never stored in state.** It is passed through `RunnableConfig["configurable"]["tracer"]` because `DesignState` must stay JSON-serializable for the checkpointer.
 - **Constants:** `MAX_SPAWN_DEPTH = 2`, `MAX_TOPICS = 25`, `MAX_EVIDENCE_SOURCES = 5`.
 - **Tests run with `pytest`.** No test may make a network call or a real LLM call except the ones explicitly marked `@pytest.mark.live`, which are deselected by default.
@@ -544,10 +545,12 @@ def spawn_depth(topics: list[Topic], parent_id: str | None) -> int:
     seen: set[str] = set()
     cursor = parent_id
     while cursor is not None and cursor not in seen:
+        parent = topic_by_id(topics, cursor)
+        if parent is None:
+            break  # broken link: do not count an id that resolves to nothing
         seen.add(cursor)
         depth += 1
-        parent = topic_by_id(topics, cursor)
-        cursor = parent.parent_id if parent else None
+        cursor = parent.parent_id
     return depth
 
 
@@ -819,10 +822,14 @@ class JsonlSink:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def write(self, span: Span) -> None:
+        # Deliberately swallows everything. `attributes` holds arbitrary
+        # values and `error` holds str() of arbitrary exceptions, so both
+        # serialization and the write itself can fail in ways that are not
+        # OSError. Losing a span is acceptable; losing the session is not.
         try:
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(span.model_dump_json() + "\n")
-        except OSError:
+        except Exception:
             pass
 
 
@@ -845,7 +852,9 @@ class Tracer:
     def current_span_id(self) -> str | None:
         return self._stack[-1] if self._stack else None
 
-    def _next_seq(self) -> int:
+    def next_seq(self) -> int:
+        """Public: the callback handler builds spans of its own and needs
+        to draw from the same monotonic sequence."""
         self._seq += 1
         return self._seq
 
@@ -855,7 +864,7 @@ class Tracer:
             session_id=self.session_id,
             span_id=self._id_factory(),
             parent_span_id=self.current_span_id,
-            seq=self._next_seq(),
+            seq=self.next_seq(),
             ts_start=self._clock(),
             kind=kind,
             name=name,
@@ -882,7 +891,7 @@ class Tracer:
                 session_id=self.session_id,
                 span_id=self._id_factory(),
                 parent_span_id=self.current_span_id,
-                seq=self._next_seq(),
+                seq=self.next_seq(),
                 ts_start=now,
                 ts_end=now,
                 kind=SpanKind.NODE,
@@ -976,7 +985,6 @@ git commit -m "feat: self-hosted span tracing with JSONL sink and node decorator
 `tests/test_callbacks.py`:
 
 ```python
-from types import SimpleNamespace
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
@@ -1101,7 +1109,7 @@ class TraceCallbackHandler(BaseCallbackHandler):
             session_id=self.tracer.session_id,
             span_id=uuid4().hex,
             parent_span_id=self.tracer.current_span_id,
-            seq=self.tracer._next_seq(),
+            seq=self.tracer.next_seq(),
             ts_start=datetime.now(UTC),
             kind=kind,
             name=name,
@@ -1936,6 +1944,8 @@ class TavilySearch:
         self._client = client
 
     def _get_client(self) -> Any | None:
+        """May raise: the import and the constructor are both fallible.
+        `search` owns the guard so every failure becomes a degraded outcome."""
         if self._client is not None:
             return self._client
         if not self.api_key:
@@ -1946,7 +1956,11 @@ class TavilySearch:
         return self._client
 
     def search(self, query: str, max_results: int = 5) -> SearchOutcome:
-        client = self._get_client()
+        try:
+            client = self._get_client()
+        except Exception as exc:
+            # ImportError from the lazy import, or a constructor failure.
+            return SearchOutcome(degraded=True, error=f"{type(exc).__name__}: {exc}")
         if client is None:
             return SearchOutcome(degraded=True, error="no TAVILY_API_KEY configured")
         try:
@@ -2601,13 +2615,15 @@ def test_duplicate_ids_across_sources_are_collapsed(monkeypatch):
 
 
 def test_agenda_is_capped_at_max_topics(monkeypatch):
+    # Priorities start at 1: the model's contract is 1..100, and the cap is
+    # what this test is about, not the bounds.
     agenda = ProposedAgenda(
         topics=[ProposedTopic(id=f"t{i}", title=f"T{i}", why_it_matters="w", priority=i)
-                for i in range(50)]
+                for i in range(1, 51)]
     )
     node = build(monkeypatch, agenda)
     result = node(new_state("s", "obj", "x.md"), config())
-    assert len(result["topics"]) <= MAX_TOPICS
+    assert len(result["topics"]) == MAX_TOPICS
 
 
 def test_topics_come_out_sorted_by_priority(monkeypatch):
@@ -2870,10 +2886,13 @@ def test_selector_falls_back_to_priority_on_an_unknown_id(monkeypatch):
 
 
 def test_selector_falls_back_when_the_model_picks_a_resolved_topic(monkeypatch):
+    sink = MemorySink()
     node = make(monkeypatch, TopicChoice(topic_id="done", why_now="already decided"))
     topics = [Topic(id="done", title="D", why_it_matters="w", priority=1, status=TopicStatus.RESOLVED),
               Topic(id="a", title="A", why_it_matters="w", priority=10)]
-    assert node(state_with(topics), config())["current_topic_id"] == "a"
+    assert node(state_with(topics), config(sink))["current_topic_id"] == "a"
+    # All three fallback causes must stay measurable, not just the other two.
+    assert any(s.name == "fallback_taken" for s in sink.spans)
 
 
 def test_selector_falls_back_when_the_model_call_raises(monkeypatch):
@@ -3182,7 +3201,13 @@ def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Ca
         citations: list[Citation] = []
         sections: list[str] = []
 
-        cards = match_cards(load_cards(settings.kb_dir), f"{objective}\n{topic_title}")
+        # Curated cards are the stronger evidence, but the bundle must always
+        # keep room for current web sources. Without an explicit KB limit, a
+        # topic matching many cards silently crowds search out of the bundle.
+        kb_limit = max(1, max_sources - 2)
+        cards = match_cards(
+            load_cards(settings.kb_dir), f"{objective}\n{topic_title}", limit=kb_limit
+        )
         for card in cards:
             citations.append(Citation(kind="kb", ref=card.id, title=card.title))
             sections.append(f"### Knowledge card: {card.title} (`{card.id}`)\n{card.body}")
@@ -3196,12 +3221,16 @@ def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Ca
             citations.append(Citation(kind="web", ref=result.url, title=result.title))
             sections.append(f"### Web source: {result.title} (`{result.url}`)\n{result.content}")
 
+        capped = citations[:max_sources]
         return {
             "current_evidence": Evidence(
-                citations=citations[:max_sources],
+                citations=capped,
                 bundle_text="\n\n".join(sections[:max_sources]),
                 degraded=outcome.degraded,
-                card_ids=[c.id for c in cards],
+                # Derived from the capped citations, not from every match: only
+                # cards that actually reached the advisor informed the decision,
+                # and only those may spawn follow-up topics in the recorder.
+                card_ids=[c.ref for c in capped if c.kind == "kb"],
             )
         }
 
@@ -3601,6 +3630,20 @@ def parse_decision(response: Any) -> tuple[str, str]:
     return text[:index].strip(), text[index + len(marker) :].strip()
 
 
+def _command(choice: str) -> str | None:
+    """Match a slash command on a whole-token boundary.
+
+    `startswith` would read a legitimate choice like "/finished-migration" as
+    `/finish` and silently end the session, discarding what the user actually
+    chose.
+    """
+    stripped = (choice or "").strip()
+    if not stripped:
+        return None
+    token = stripped.split(maxsplit=1)[0].lower()
+    return token if token in (FINISH_COMMAND, DEFER_COMMAND) else None
+
+
 def _payload(state: DesignState, awaiting: str, prompt: str) -> dict:
     topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
     return {
@@ -3625,11 +3668,15 @@ def decision_gate(state: DesignState, config: Any) -> dict:
         _payload(state, "topic_decision", "Which option, and why? (/defer, /finish)")
     )
     choice, rationale = parse_decision(response)
+    command = _command(choice)
 
-    if choice.lower().startswith(FINISH_COMMAND):
+    if command == FINISH_COMMAND:
+        # Keep the user's parting words in the trace rather than dropping them;
+        # there is no state field for "why I stopped".
+        get_tracer(config).event("session_finished_by_user", note=rationale or "")
         return {"finalized": True, "user_choice": None}
 
-    if choice.lower().startswith(DEFER_COMMAND):
+    if command == DEFER_COMMAND:
         topics = [
             t.model_copy(
                 update={
@@ -3989,7 +4036,10 @@ def test_divergence_records_the_challenge_as_the_accepted_risk(monkeypatch):
     record = build(monkeypatch)(state, config())["decisions"][0]
     assert record.agent_recommended == "Postgres"
     assert record.user_chose == "SQLite"
-    assert "writer lock" in record.risk_accepted
+    # Assert on text unique to challenge_text. Both fixture strings contain
+    # "writer lock", so matching that would pass even if the fallback order
+    # were reversed.
+    assert "8 workers" in record.risk_accepted
 
 
 def test_divergence_without_challenge_text_falls_back_to_the_consequence(monkeypatch):
@@ -4126,10 +4176,13 @@ def make_recorder(settings: Settings) -> Callable:
                 if spawned_id in existing:
                     continue
                 if len(topics) >= MAX_TOPICS:
+                    # `continue`, not `break`: every dropped id must be named.
+                    # Breaking would leave the rest of this card's spawns
+                    # dropped with no event at all — a silent loss.
                     tracer.event(
                         "spawn_capped", reason=f"topic cap of {MAX_TOPICS} reached", dropped=spawned_id
                     )
-                    break
+                    continue
                 beyond = depth > MAX_SPAWN_DEPTH
                 topics.append(
                     Topic(
@@ -4322,12 +4375,16 @@ class Closing(BaseModel):
 
 
 def _write(state: DesignState, tracer: Any) -> bool:
+    # Catches Exception, not OSError: render_document() runs inside this block
+    # and reads many keys off a plain TypedDict, so a KeyError is reachable and
+    # is not an OSError. Losing a write is fine — the next turn regenerates the
+    # file from state. Losing the session is not.
     try:
         path = Path(state["doc_path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(render_document(state), encoding="utf-8")
         return True
-    except OSError as exc:
+    except Exception as exc:
         tracer.event("fallback_taken", node="doc_writer", reason=f"{type(exc).__name__}: {exc}")
         return False
 
@@ -4647,10 +4704,25 @@ class SessionService:
         self.graph = build_graph(self._nodes(), checkpointer=self.checkpointer)
 
     def _sqlite_checkpointer(self) -> Any:
+        """Own the connection explicitly rather than entering the
+        `from_conn_string` context manager and never exiting it — the
+        service outlives any `with` block."""
+        import sqlite3
+
         from langgraph.checkpoint.sqlite import SqliteSaver
 
         self.settings.checkpoint_db.parent.mkdir(parents=True, exist_ok=True)
-        return SqliteSaver.from_conn_string(str(self.settings.checkpoint_db)).__enter__()
+        self._conn = sqlite3.connect(
+            str(self.settings.checkpoint_db), check_same_thread=False
+        )
+        return SqliteSaver(self._conn)
+
+    def close(self) -> None:
+        """Release the checkpointer connection. Safe to call more than once."""
+        conn = getattr(self, "_conn", None)
+        if conn is not None:
+            conn.close()
+            self._conn = None
 
     def _nodes(self) -> dict[str, Any]:
         return {
@@ -4845,11 +4917,14 @@ def test_run_repl_asks_for_the_objective_when_not_given():
     assert service.inputs[0] == ("start", "Build a shortener")
 
 
-def test_run_repl_exits_cleanly_on_eof():
+@pytest.mark.parametrize("interrupt_exc", [EOFError, KeyboardInterrupt])
+def test_run_repl_exits_cleanly_on_interruption(interrupt_exc):
+    """Both exits must be covered: a refactor dropping either from the except
+    clause would otherwise make Ctrl-C look like a crash mid-session."""
     service = FakeService([turn(awaiting="topic_decision")])
 
     def read(_prompt):
-        raise EOFError
+        raise interrupt_exc
 
     written: list[str] = []
     run_repl(service, read, written.append, objective="Build X")
