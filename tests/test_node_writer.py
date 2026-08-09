@@ -50,6 +50,23 @@ def test_doc_writer_failure_is_not_fatal(tmp_path):
     assert any(s.name == "fallback_taken" for s in sink.spans)
 
 
+def test_doc_writer_handles_render_document_failure(tmp_path, monkeypatch):
+    """Regression test: catches exceptions from render_document, not just OSError.
+
+    render_document accesses many TypedDict keys that could raise KeyError.
+    The broad except Exception catches these non-OSError failures.
+    """
+    sink = MemorySink()
+
+    def boom(state):
+        raise ValueError("render_document failed")
+
+    monkeypatch.setattr("app.nodes.writer.render_document", boom)
+    result = make_doc_writer()(state_at(tmp_path), config(sink))
+    assert result == {}
+    assert any(s.name == "fallback_taken" for s in sink.spans)
+
+
 def test_finalize_defers_remaining_open_topics(tmp_path, monkeypatch):
     monkeypatch.setattr("app.nodes.writer.call_structured",
                         lambda *a, **k: Closing(summary="s", build_steps=["one"]))
