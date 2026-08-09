@@ -4917,11 +4917,14 @@ def test_run_repl_asks_for_the_objective_when_not_given():
     assert service.inputs[0] == ("start", "Build a shortener")
 
 
-def test_run_repl_exits_cleanly_on_eof():
+@pytest.mark.parametrize("interrupt_exc", [EOFError, KeyboardInterrupt])
+def test_run_repl_exits_cleanly_on_interruption(interrupt_exc):
+    """Both exits must be covered: a refactor dropping either from the except
+    clause would otherwise make Ctrl-C look like a crash mid-session."""
     service = FakeService([turn(awaiting="topic_decision")])
 
     def read(_prompt):
-        raise EOFError
+        raise interrupt_exc
 
     written: list[str] = []
     run_repl(service, read, written.append, objective="Build X")
