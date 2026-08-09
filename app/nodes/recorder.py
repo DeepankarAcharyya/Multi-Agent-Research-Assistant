@@ -31,6 +31,10 @@ def make_recorder(settings: Settings) -> Callable:
         diverged = bool(recommended) and chose != recommended
         evidence = state.get("current_evidence")
 
+        # On divergence, fallback to current_consequence is safe: route_after_decision
+        # only reaches the recorder when advisor succeeds, which guarantees a non-empty
+        # consequence (validated by validate_advice). A future change to the advisor
+        # or challenger contract must preserve this invariant to avoid silent loss.
         record = DecisionRecord(
             topic_id=topic_id,
             topic_title=topic.title,
@@ -67,10 +71,13 @@ def make_recorder(settings: Settings) -> Callable:
                 if spawned_id in existing:
                     continue
                 if len(topics) >= MAX_TOPICS:
+                    # `continue`, not `break`: every dropped id must be named.
+                    # Breaking would leave the rest of this card's spawns
+                    # dropped with no event at all — a silent loss.
                     tracer.event(
                         "spawn_capped", reason=f"topic cap of {MAX_TOPICS} reached", dropped=spawned_id
                     )
-                    break
+                    continue
                 beyond = depth > MAX_SPAWN_DEPTH
                 topics.append(
                     Topic(

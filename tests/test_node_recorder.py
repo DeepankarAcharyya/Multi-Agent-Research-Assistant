@@ -62,7 +62,10 @@ def test_divergence_records_the_challenge_as_the_accepted_risk(monkeypatch):
     record = build(monkeypatch)(state, config())["decisions"][0]
     assert record.agent_recommended == "Postgres"
     assert record.user_chose == "SQLite"
-    assert "writer lock" in record.risk_accepted
+    # Assert on text unique to challenge_text. Both fixture strings contain
+    # "writer lock", so matching that would pass even if the fallback order
+    # were reversed.
+    assert "8 workers" in record.risk_accepted
 
 
 def test_divergence_without_challenge_text_falls_back_to_the_consequence(monkeypatch):
@@ -92,12 +95,20 @@ def test_spawned_topics_beyond_depth_are_created_deferred(monkeypatch):
 
 
 def test_spawning_stops_at_the_total_topic_cap(monkeypatch):
+    sink = MemorySink()
     state = base_state()
     state["topics"] = [Topic(id="a", title="Datastore", why_it_matters="w")] + [
         Topic(id=f"filler{i}", title="F", why_it_matters="w") for i in range(MAX_TOPICS)
     ]
-    result = build(monkeypatch)(state, config())
+    result = build(monkeypatch)(state, config(sink))
+    # Both spawns should be absent (none added).
     assert "retry-semantics" not in {t.id for t in result["topics"]}
+    assert "idempotency" not in {t.id for t in result["topics"]}
+    # Each dropped spawn must be named in a spawn_capped event (no silent losses).
+    spawn_capped = [s for s in sink.spans if s.name == "spawn_capped"]
+    dropped_ids = {s.attributes.get("dropped") for s in spawn_capped}
+    assert "retry-semantics" in dropped_ids
+    assert "idempotency" in dropped_ids
 
 
 def test_duplicate_spawns_are_not_re_added(monkeypatch):
