@@ -1,138 +1,102 @@
-# Multi-Agent Research Assistant — Project Scope
+# Architecture Co-Design Agent — Project Scope
 
-A weekend-scoped LangGraph project: a supervisor agent routes a research query to specialist sub-agents (web search, summarizer, critic), with the critic looping the work back to research if the answer is too thin. Served behind a FastAPI backend with a minimal frontend for demoing.
+**Last updated:** 2026-08-09
 
-## 1. What it does
+Scope, build plan, and demo strategy. For the architecture itself — graph, state schema, node contracts, tracing model — see [`superpowers/specs/2026-08-09-architecture-co-design-agent-design.md`](superpowers/specs/2026-08-09-architecture-co-design-agent-design.md). This document deliberately does not repeat it.
 
-A user submits a research question (e.g. "What are the tradeoffs between LangGraph and CrewAI for multi-agent systems?"). The system:
+> **Supersedes** the original scope of this repo: a batch multi-agent research assistant (supervisor → researcher / summarizer / critic, with a critic-driven refinement loop). See §7 for what changed and why.
 
-1. A **supervisor** node reads the current state and decides which specialist to call next.
-2. A **researcher** node calls a web search tool (Tavily) and appends raw findings to shared state.
-3. A **summarizer** node condenses raw findings into a draft answer.
-4. A **critic** node evaluates the draft against the original question — checking for thinness, missing sources, or unsupported claims — and either approves it or sends it back to the researcher with specific feedback on what's missing.
-5. The loop continues (bounded by a max-iteration count) until the critic approves or the limit is hit, then the final answer is returned with citations.
+---
 
-This is the "classic" LangGraph demo, but the reason it's worth building yourself rather than copying the tutorial is that the value is in the details: a real critic with a rubric, real loop termination logic, and a real state schema — not just four nodes wired together.
+## 1. What is being built
 
-## 2. Why this is a good portfolio piece
+An interactive design partner for technical architecture planning. It asks what you're building, then co-designs with you one decision at a time, surfacing tradeoffs and consequences at the moment each decision is made, and recording every decision with its rationale. Output is a markdown design document.
 
-It demonstrates the things a plain LangChain chain literally cannot express: conditional branching based on agent judgment, a genuine cycle (critic → researcher → critic), and typed shared state that accumulates across nodes rather than passing a single string through a pipeline. It's also easy to make legible to a non-technical reviewer: you can show a graph diagram, a trace of the loop happening, and a before/after (thin answer → refined answer after critique).
+One sentence for a reviewer: **a LangGraph agent where the human is inside the loop at every decision point, and the deliverable is a decision record rather than a chat log.**
 
-## 3. Architecture
+## 2. In scope
 
-### Graph structure
+- Multi-turn co-design session, CLI first, web second
+- Topic agenda: fixed spine + objective-specific + knowledge-base-triggered, user-approved
+- Per-topic research: Tavily web search + curated local tradeoff cards
+- Options with cited pros/cons, an explicit recommendation, and a named consequence the user may have missed
+- One bounded push-back when the user diverges from the recommendation
+- Decision records with rationale, alternatives, sources, and accepted risks
+- Mid-session topic spawning, with depth and total caps
+- Markdown design document, regenerated from state after every decision
+- Self-hosted span tracing to JSONL, plus a terminal trace viewer
+- FastAPI + SSE + single-page frontend with a live agenda checklist
 
-```
-        ┌─────────────┐
-        │  Supervisor  │◄────────────┐
-        └──────┬───────┘             │
-               │ routes to           │
-     ┌─────────┼─────────┐           │
-     ▼         ▼         ▼           │
- Researcher  Summarizer  Critic ──────┘
-     │                     │
-     │                     │ approved
-     └────────►────────────┴──────► END
-```
+## 3. Out of scope
 
-In practice this is implemented as one `StateGraph` with conditional edges:
+| Excluded | Why |
+|---|---|
+| Codebase ingestion | The strongest version of the product, but not the first build. Would dominate the schedule. |
+| Vector DB / embeddings for the KB | ~20 cards. Keyword matching is correct here; a vector store would be unjustified complexity a reviewer would call out. |
+| Hosted observability (LangSmith etc.) | Tracing is self-hosted by design. Owning the telemetry is a better story than enabling a SaaS. |
+| OpenTelemetry exporter | The span model is OTel-shaped, so this stays additive. Not now. |
+| Multi-user auth or collaboration | Single-user tool. |
 
-- `supervisor` → routes to `researcher`, `summarizer`, `critic`, or `END` based on state.
-- `researcher` → always returns to `supervisor`.
-- `summarizer` → always returns to `supervisor`.
-- `critic` → returns to `supervisor` with a verdict (`approved` / `needs_more_research` / `needs_rewrite`).
-- `supervisor` reads the critic's verdict and either ends, sends back to `researcher`, or sends back to `summarizer`.
+## 4. Build order
 
-A supervisor-as-router pattern (rather than the sub-agents deciding among themselves) keeps the control flow easy to reason about and easy to explain in an interview.
+Cut from the bottom. Steps 1–4 alone are a working, demoable product.
 
-### Shared state schema
+| # | Step | Notes |
+|---|---|---|
+| 1 | `state.py`, `trace.py` span model, `render.py`, golden tests | No LLM involved. The document renderer is the artifact — build it first. |
+| 2 | Graph with stub nodes, routing tests, JSONL sink | Prove the divergence path, the deferral path, and termination before any model is called. |
+| 3 | Real nodes, `TraceCallbackHandler`, CLI driver, structlog | First end-to-end session happens here. |
+| 4 | KB (6 cards), Tavily, fallback events | Degradation paths tested, not assumed. |
+| 5 | FastAPI + SSE | Reuses the event bus from step 1, so nearly free. |
+| 6 | Frontend: chat, live agenda panel, trace tab | The live agenda panel is the single best demo asset. |
+| 7 | `session_report.py`, more KB cards, deploy | Card authoring carries no engineering risk — safe to defer indefinitely. |
 
-```python
-class ResearchState(TypedDict):
-    question: str
-    search_queries: list[str]       # queries the researcher has tried
-    raw_findings: list[dict]        # {source, url, content} per search hit
-    draft_answer: str
-    critic_feedback: str            # what's missing, if anything
-    verdict: Literal["approved", "needs_more_research", "needs_rewrite", None]
-    iteration: int
-    max_iterations: int             # loop safety valve, e.g. 3
-```
+Two ordering choices worth stating explicitly, because both invert the obvious sequence:
 
-Keeping `raw_findings` cumulative (not overwritten each loop) is what makes the critic's second pass actually smarter than the first — it can say "you have three sources on X but nothing on Y" instead of starting from scratch.
+- **Renderer before graph.** The design document is the product. Building it first, as a pure function with golden tests, means every later step has a testable target.
+- **Tracing before nodes.** Node behaviour is LLM-driven and hard to debug blind. Spans exist before the first model call, so the first end-to-end session is observable on day one.
 
-### Loop termination — this is the part worth doing carefully
+## 5. Demo scenarios
 
-Three exit conditions, checked by the supervisor each cycle:
+Three scripted sessions. Each proves something different, and the contrast between them is the pitch.
 
-- Critic verdict is `approved`.
-- `iteration >= max_iterations` (return best-effort answer, clearly labeled as such).
-- No new search results came back on the last research pass (avoids infinite loops on genuinely hard-to-find info).
+1. **Clean run.** User agrees with every recommendation. Produces a design document with zero accepted risks. Proves the happy path and shows what the artifact looks like.
+2. **Divergence.** User overrides one recommendation. Agent pushes back once with a specific consequence; user accepts the risk anyway. Document grows an Accepted Risks section naming the tradeoff. **This is the money shot** — it is the behaviour no summarizing chatbot produces.
+3. **Early finish.** User calls `/finish` with topics still open. Document finalizes with four solid decisions and six honest open questions. Proves that deferral is first-class and that an incomplete session is a valid outcome rather than a failure.
 
-Log every routing decision the supervisor makes — this becomes both your debugging tool and your demo material.
+Also worth recording: `scripts/trace_view.py` output for one session, showing the nested span tree with a retry and a divergence visible.
 
-## 4. Tech stack (per your choices)
+## 6. Success criteria
 
-- **Orchestration:** LangGraph (Python)
-- **LLM:** provider left open — code against LangChain's model-agnostic interface (`init_chat_model` or equivalent) so you can swap Anthropic/OpenAI/local with one config change. Default to Claude (Anthropic) for development since tool-calling reliability matters here.
-- **Web search:** Tavily API (has a free tier, designed for LLM agent consumption, returns clean snippets rather than raw HTML)
-- **Backend:** FastAPI, with one primary endpoint (`POST /research`) that runs the graph and returns the final state, plus optionally a streaming endpoint (`GET /research/stream`) using Server-Sent Events so the frontend can show the loop happening live
-- **Frontend:** minimal — a single HTML/JS page (or a small React app if you want it to look more polished) that submits a question and renders the trace: which agent ran, what it produced, whether the critic approved
-- **Persistence/tracing:** LangGraph's built-in checkpointer (even just `MemorySaver` for the weekend build) so you can replay a run — and optionally LangSmith tracing, which gives you a shareable trace link for free and is a nice thing to link from your README
+Not "does it run." These are the checks that distinguish a working system from a demo that happens to produce text.
 
-## 5. Suggested file structure
+- **Challenge rate is non-trivial.** If the agent almost never disagrees, the advisor has become a yes-man and the project's premise has failed. Tracked in `session_report.py`.
+- **Push-back is specific.** "Have you considered scalability?" is a failure. "SQLite with your eight workers means writer-lock contention" is a pass. If output reads generic during testing, the fix is knowledge-base card quality, not prompt tuning.
+- **Document never drifts from state.** Kill the process mid-session; the file on disk is still correct.
+- **Nothing kills a session.** Tavily down, model API error, parse failure — all degrade rather than crash. Thirty minutes of user decisions is the expensive thing in this system.
+- **Termination is provable.** No iteration cap needed for correctness; the open-topic list empties.
 
-```
-research-assistant/
-├── app/
-│   ├── graph.py          # StateGraph definition, nodes, edges
-│   ├── state.py          # ResearchState TypedDict
-│   ├── nodes/
-│   │   ├── supervisor.py
-│   │   ├── researcher.py
-│   │   ├── summarizer.py
-│   │   └── critic.py
-│   ├── tools.py          # Tavily search wrapper
-│   ├── main.py           # FastAPI app, /research endpoint
-│   └── config.py         # model selection, API keys via env vars
-├── frontend/
-│   └── index.html        # single-page demo UI
-├── tests/
-│   └── test_graph.py     # a few scripted queries, assert loop terminates
-├── .env.example
-├── requirements.txt
-└── README.md
-```
+## 7. What changed from the original scope
 
-## 6. Build plan (weekend scope)
+The repo began as the canonical LangGraph demo: submit a research question, a supervisor routes to researcher / summarizer / critic, the critic loops work back if the answer is thin, return the answer.
 
-**Saturday — core graph**
-1. Set up project, env vars, install `langgraph`, `langchain`, `tavily-python`, `fastapi`, `uvicorn`.
-2. Define `ResearchState` and the four node functions as plain Python functions first (test them individually with hardcoded input before wiring into a graph).
-3. Wire up the `StateGraph`: add nodes, add the conditional edge from `supervisor`, add fixed edges back from the three specialists.
-4. Add `MemorySaver` checkpointing and run a few queries from a script, inspecting state after each run.
-5. Write the critic prompt carefully — this is the node that makes the demo interesting. Give it an explicit rubric (does the answer cite sources, does it address every part of the question, is any claim unsupported) and have it return structured output (a Pydantic model with `verdict` and `feedback` fields) rather than free text, so the supervisor's routing logic is a straightforward field check, not another LLM call.
+Kept: the `StateGraph`, typed cumulative state, careful termination logic, the checkpointer, FastAPI + minimal frontend.
 
-**Sunday — wrap it in a product**
-6. Build the FastAPI endpoint, test with `curl`/Postman.
-7. Build the single-page frontend — even a plain fetch-and-render page is fine; prioritize showing the trace (which agent, what happened, loop count) over visual polish.
-8. Write the README: problem statement, architecture diagram (the ASCII one above rendered nicely, or a quick draw.io/Excalidraw export), a GIF of a query running with a visible critic-triggered loop, setup instructions, and a "what I'd do with more time" section (see stretch goals below) — that last section signals seniority to reviewers.
-9. Record a short demo: one query that resolves in one pass, one query that triggers a loop. The contrast is the whole point of the project — make sure it's visible.
+Changed:
 
-## 7. Test queries worth scripting
+| Original | Now |
+|---|---|
+| Batch — submit, wait, receive | Multi-turn — the graph pauses for a human at every decision |
+| Critic loop refines an answer | Human decides; agent challenges once and records the divergence |
+| Output is prose the LLM wrote | Output is a projection of typed decision records |
+| LLM supervisor routes every hop | Deterministic edges; LLM judgment only for topic selection |
+| HITL and tracing were stretch goals | Both are load-bearing |
 
-- One that should resolve cleanly in a single pass (broad, well-covered topic).
-- One that should trigger at least one critic-driven loop (a question with two sub-parts, where the first search pass plausibly only covers one).
-- One that should hit `max_iterations` and return a best-effort answer (a genuinely obscure or unanswerable question) — this proves your safety valve works, which matters more to a technical reviewer than the happy path does.
+The reason for the pivot: the original is the shape every reviewer has already seen, and its critic has nothing concrete to critique. Critiquing an architecture decision has a real rubric — failure modes, scaling behaviour, migration path, cost — and disagreement between agent and human produces an artifact worth keeping.
 
-## 8. Stretch goals (if you decide to extend past the weekend)
+## 8. Later, if the project continues
 
-- Human-in-the-loop: pause before returning the final answer and let a human either approve or send it back for another round, using LangGraph's `interrupt`/`Command(resume=...)`.
-- Swap `MemorySaver` for a Postgres or SQLite checkpointer so runs persist across restarts.
-- Add a second specialist, e.g. a "fact-checker" that cross-references specific claims against sources rather than judging the answer holistically.
-- Deploy the FastAPI backend (Render/Fly.io/Railway) and the frontend (Vercel/Netlify) so the portfolio link is a live demo, not just a repo.
-- Add LangSmith tracing and link a sample trace from the README — this is a very low-effort way to make the project look more "real."
-
-## 9. What to emphasize when you talk about this project
-
-When describing it (README, interview, LinkedIn post), lead with the design decisions rather than the fact that you used LangGraph: why the supervisor pattern instead of letting sub-agents self-route, why the critic returns structured verdicts instead of free text, why cumulative state matters for the second research pass, and why the iteration cap exists. Those choices are what separate "I followed a tutorial" from "I understand the tradeoffs," and they're exactly what a technical interviewer will ask about.
+- **Codebase ingestion.** Ground the advice in the actual repo. Turns generic recommendations into ones that reference real components. The single highest-value extension.
+- **Replay-based prompt regression testing.** Checkpointer state plus `trace.jsonl` already make sessions reconstructible; replaying recorded user turns against changed prompts and diffing the resulting document is nearly free from here.
+- **Deploy** backend and frontend so the portfolio link is a live demo rather than a repo.
+- **OpenTelemetry exporter** for the existing span model, if the traces ever need to leave the laptop.
