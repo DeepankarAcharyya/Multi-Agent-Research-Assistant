@@ -1943,6 +1943,8 @@ class TavilySearch:
         self._client = client
 
     def _get_client(self) -> Any | None:
+        """May raise: the import and the constructor are both fallible.
+        `search` owns the guard so every failure becomes a degraded outcome."""
         if self._client is not None:
             return self._client
         if not self.api_key:
@@ -1953,7 +1955,11 @@ class TavilySearch:
         return self._client
 
     def search(self, query: str, max_results: int = 5) -> SearchOutcome:
-        client = self._get_client()
+        try:
+            client = self._get_client()
+        except Exception as exc:
+            # ImportError from the lazy import, or a constructor failure.
+            return SearchOutcome(degraded=True, error=f"{type(exc).__name__}: {exc}")
         if client is None:
             return SearchOutcome(degraded=True, error="no TAVILY_API_KEY configured")
         try:
