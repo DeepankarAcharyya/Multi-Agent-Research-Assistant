@@ -42,10 +42,13 @@ def test_selector_falls_back_to_priority_on_an_unknown_id(monkeypatch):
 
 
 def test_selector_falls_back_when_the_model_picks_a_resolved_topic(monkeypatch):
+    sink = MemorySink()
     node = make(monkeypatch, TopicChoice(topic_id="done", why_now="already decided"))
     topics = [Topic(id="done", title="D", why_it_matters="w", priority=1, status=TopicStatus.RESOLVED),
               Topic(id="a", title="A", why_it_matters="w", priority=10)]
-    assert node(state_with(topics), config())["current_topic_id"] == "a"
+    assert node(state_with(topics), config(sink))["current_topic_id"] == "a"
+    # All three fallback causes must stay measurable, not just the other two.
+    assert any(s.name == "fallback_taken" for s in sink.spans)
 
 
 def test_selector_falls_back_when_the_model_call_raises(monkeypatch):
