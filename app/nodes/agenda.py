@@ -37,7 +37,7 @@ class ProposedTopic(BaseModel):
     id: str
     title: str
     why_it_matters: str
-    priority: int = Field(default=50, ge=0, le=100)
+    priority: int = Field(default=50, ge=1, le=100)
 
 
 class ProposedAgenda(BaseModel):

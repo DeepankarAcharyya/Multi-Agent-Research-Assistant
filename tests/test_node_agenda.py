@@ -68,11 +68,11 @@ def test_duplicate_ids_across_sources_are_collapsed(monkeypatch):
 def test_agenda_is_capped_at_max_topics(monkeypatch):
     agenda = ProposedAgenda(
         topics=[ProposedTopic(id=f"t{i}", title=f"T{i}", why_it_matters="w", priority=i)
-                for i in range(50)]
+                for i in range(1, 51)]
     )
     node = build(monkeypatch, agenda)
     result = node(new_state("s", "obj", "x.md"), config())
-    assert len(result["topics"]) <= MAX_TOPICS
+    assert len(result["topics"]) == MAX_TOPICS
 
 
 def test_topics_come_out_sorted_by_priority(monkeypatch):
@@ -80,6 +80,21 @@ def test_topics_come_out_sorted_by_priority(monkeypatch):
     result = node(new_state("s", "obj", "x.md"), config())
     priorities = [t.priority for t in result["topics"]]
     assert priorities == sorted(priorities)
+
+
+def test_topics_with_equal_priority_sorted_by_id(monkeypatch):
+    agenda = ProposedAgenda(
+        topics=[
+            ProposedTopic(id="zebra", title="Z", why_it_matters="w", priority=50),
+            ProposedTopic(id="alpha", title="A", why_it_matters="w", priority=50),
+            ProposedTopic(id="beta", title="B", why_it_matters="w", priority=50),
+        ]
+    )
+    node = build(monkeypatch, agenda)
+    result = node(new_state("s", "obj", "x.md"), config())
+    # Find the three topics we added
+    three_topics = [t for t in result["topics"] if t.id in ("alpha", "beta", "zebra")]
+    assert [t.id for t in three_topics] == ["alpha", "beta", "zebra"]
 
 
 def test_apply_agenda_edits_drops_a_topic():
