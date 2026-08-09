@@ -1,3 +1,7 @@
+import json
+
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.config import Settings
@@ -57,6 +61,73 @@ def make_service(tmp_path, monkeypatch) -> SessionService:
     return SessionService(
         settings, checkpointer=MemorySaver(), model=object(), search=ScriptedSearch()
     )
+
+
+class StructuredFakeChatModel(GenericFakeChatModel):
+    """A real BaseChatModel double whose `.with_structured_output()` actually
+    calls through `self.invoke()`.
+
+    The stock LangChain fakes (`FakeListChatModel`, `GenericFakeChatModel`
+    itself) raise NotImplementedError for `.with_structured_output()`, so
+    they can't drive `call_structured`. This subclass still runs a real
+    `self.invoke()` — which builds a real LangChain callback manager from
+    whatever config is ambient at call time — before parsing the message
+    content into the target schema. That is the one thing every other
+    integration test in this suite skips by monkeypatching
+    `app.nodes.*.call_structured` directly: it never exercises app/llm.py or
+    the LangChain callback path at all.
+    """
+
+    def with_structured_output(self, schema, **kwargs):
+        def _invoke(input, config=None, **_kwargs):
+            message = self.invoke(input, config=config)
+            return schema.model_validate_json(str(message.content))
+
+        return RunnableLambda(_invoke)
+
+
+def test_a_real_chat_model_turn_writes_an_llm_span_nested_under_a_node_span(tmp_path):
+    """Finding 1 regression.
+
+    `SessionService._config()` used to put `callbacks` inside the
+    `configurable` dict. `callbacks` is a top-level `RunnableConfig` key;
+    `ensure_config` copies `configurable` wholesale and never lifts keys out
+    of it, so LangGraph built a callback manager with zero handlers and no
+    `llm`/`tool`/`retry` span was ever written in a real session — the
+    entire self-hosted-observability claim, silently absent.
+
+    This bug survived because every other integration test monkeypatches
+    `app.nodes.*.call_structured` and passes `model=object()`, so
+    `app/llm.py` and the whole LangChain callback path never run. This test
+    drives one real turn through the compiled graph with an actual
+    BaseChatModel double instead, and asserts on the callback path's actual
+    output: an `llm` span whose parent resolves to a `node` span.
+    """
+    model = StructuredFakeChatModel(messages=iter(['{"topics": []}']))
+    settings = Settings(
+        anthropic_api_key="k",
+        docs_dir=tmp_path / "designs",
+        runs_dir=tmp_path / "runs",
+        checkpoint_db=tmp_path / "cp.sqlite",
+    )
+    service = SessionService(
+        settings, checkpointer=MemorySaver(), model=model, search=ScriptedSearch()
+    )
+    result = service.start("Build a job runner")
+    assert result.awaiting == "agenda_approval"
+
+    trace_path = tmp_path / "runs" / result.session_id / "trace.jsonl"
+    spans = [json.loads(line) for line in trace_path.read_text().splitlines()]
+    by_id = {s["span_id"]: s for s in spans}
+
+    llm_spans = [s for s in spans if s["kind"] == "llm"]
+    assert llm_spans, (
+        "no llm span was written — the callback handler never fired, meaning "
+        "callbacks never reached LangGraph's callback manager"
+    )
+    assert any(
+        by_id.get(s["parent_span_id"], {}).get("kind") == "node" for s in llm_spans
+    ), "the llm span must be nested under a node span (e.g. agenda_builder)"
 
 
 def test_slugify_produces_a_safe_filename():

@@ -110,13 +110,21 @@ class SessionService:
         return self._tracers[session_id]
 
     def _config(self, session_id: str) -> dict:
+        """`callbacks` must live at the TOP level of the returned dict, not
+        inside `configurable`: it is a top-level `RunnableConfig` key, and
+        `ensure_config` copies `configurable` wholesale without lifting keys
+        out of it. A handler placed under `configurable` is inert — LangGraph
+        builds a callback manager with zero handlers, and no `llm`/`tool`/
+        `retry` span is ever written. `tracer` is our own lookup key (pulled
+        via `get_tracer`), not a `RunnableConfig` field, so it stays under
+        `configurable`."""
         tracer = self._tracer_for(session_id)
         return {
             "configurable": {
                 "thread_id": session_id,
                 "tracer": tracer,
-                "callbacks": [TraceCallbackHandler(tracer, self.settings.model)],
-            }
+            },
+            "callbacks": [TraceCallbackHandler(tracer, self.settings.model)],
         }
 
     def _snapshot(self, session_id: str) -> Any:
