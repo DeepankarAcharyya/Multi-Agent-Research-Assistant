@@ -821,10 +821,14 @@ class JsonlSink:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def write(self, span: Span) -> None:
+        # Deliberately swallows everything. `attributes` holds arbitrary
+        # values and `error` holds str() of arbitrary exceptions, so both
+        # serialization and the write itself can fail in ways that are not
+        # OSError. Losing a span is acceptable; losing the session is not.
         try:
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(span.model_dump_json() + "\n")
-        except OSError:
+        except Exception:
             pass
 
 
