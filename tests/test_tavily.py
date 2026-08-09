@@ -50,3 +50,19 @@ def test_malformed_result_entries_are_skipped_not_fatal():
     outcome = TavilySearch(api_key="k", client=client).search("q")
     assert [r.url for r in outcome.results] == ["https://e"]
     assert outcome.degraded is False
+
+
+def test_client_construction_failure_degrades_rather_than_raising(monkeypatch):
+    """Regression test: _get_client() failures (import or constructor) must be caught.
+
+    Without the fix, an ImportError or constructor exception would propagate out of search(),
+    ending the session. This test forces a failure in _get_client() and verifies it degrades.
+    """
+    search = TavilySearch(api_key="k")
+    monkeypatch.setattr(
+        TavilySearch, "_get_client", lambda self: (_ for _ in ()).throw(RuntimeError("bad key"))
+    )
+    outcome = search.search("q")
+    assert outcome.degraded is True
+    assert "bad key" in (outcome.error or "")
+    assert outcome.results == []
