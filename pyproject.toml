@@ -1,0 +1,23 @@
+[project]
+name = "co-design-agent"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=0.2.60",
+    "langgraph-checkpoint-sqlite>=2.0.0",
+    "langchain-core>=0.3.0",
+    "langchain-anthropic>=0.3.0",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.5",
+    "tavily-python>=0.5",
+    "python-frontmatter>=1.1",
+    "structlog>=24.4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-cov>=5.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: hits real network/LLM; deselected by default"]
+addopts = "-m 'not live'"
