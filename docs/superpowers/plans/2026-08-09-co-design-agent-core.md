@@ -544,10 +544,12 @@ def spawn_depth(topics: list[Topic], parent_id: str | None) -> int:
     seen: set[str] = set()
     cursor = parent_id
     while cursor is not None and cursor not in seen:
+        parent = topic_by_id(topics, cursor)
+        if parent is None:
+            break  # broken link: do not count an id that resolves to nothing
         seen.add(cursor)
         depth += 1
-        parent = topic_by_id(topics, cursor)
-        cursor = parent.parent_id if parent else None
+        cursor = parent.parent_id
     return depth
 
 
