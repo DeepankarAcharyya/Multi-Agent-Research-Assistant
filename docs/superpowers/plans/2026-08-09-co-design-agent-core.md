@@ -4035,7 +4035,10 @@ def test_divergence_records_the_challenge_as_the_accepted_risk(monkeypatch):
     record = build(monkeypatch)(state, config())["decisions"][0]
     assert record.agent_recommended == "Postgres"
     assert record.user_chose == "SQLite"
-    assert "writer lock" in record.risk_accepted
+    # Assert on text unique to challenge_text. Both fixture strings contain
+    # "writer lock", so matching that would pass even if the fallback order
+    # were reversed.
+    assert "8 workers" in record.risk_accepted
 
 
 def test_divergence_without_challenge_text_falls_back_to_the_consequence(monkeypatch):
@@ -4172,10 +4175,13 @@ def make_recorder(settings: Settings) -> Callable:
                 if spawned_id in existing:
                     continue
                 if len(topics) >= MAX_TOPICS:
+                    # `continue`, not `break`: every dropped id must be named.
+                    # Breaking would leave the rest of this card's spawns
+                    # dropped with no event at all — a silent loss.
                     tracer.event(
                         "spawn_capped", reason=f"topic cap of {MAX_TOPICS} reached", dropped=spawned_id
                     )
-                    break
+                    continue
                 beyond = depth > MAX_SPAWN_DEPTH
                 topics.append(
                     Topic(
