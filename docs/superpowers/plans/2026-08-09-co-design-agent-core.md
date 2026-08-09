@@ -25,7 +25,8 @@ Explicitly **not** in this plan, each deferred to a later one:
 - **Never pass `thinking={"type": "enabled", "budget_tokens": N}`.** Removed on this model — control depth with `output_config={"effort": ...}` instead. Thinking is on by default on `claude-opus-5`; `max_tokens` caps thinking *plus* response text, so keep `max_tokens` at 16000 or higher.
 - **No assistant-turn prefills.** They return 400. Structured output is done with `.with_structured_output(Model)`.
 - **All Pydantic models are Pydantic v2** (`model_validate`, `model_dump`, `field_validator`).
-- **Node signature is `(state: DesignState, config: RunnableConfig) -> dict`.** Nodes return partial state updates, never the whole state.
+- **Node signature is `(state: DesignState, config: RunnableConfig | None = None) -> dict`.** Nodes return partial state updates, never the whole state.
+  **The annotation is load-bearing, not decoration.** LangGraph injects the runtime config only into a parameter it can positively identify as `RunnableConfig | None` (or one left unannotated). Typing it `config: Any` compiles, passes every direct-call unit test, and then silently receives `None` for every node once the graph runs — which means `get_tracer(config)` returns the null tracer and no spans are ever written end to end. This was found the hard way in Task 18; import `RunnableConfig` from `langchain_core.runnables` in every node module.
 - **The tracer is never stored in state.** It is passed through `RunnableConfig["configurable"]["tracer"]` because `DesignState` must stay JSON-serializable for the checkpointer.
 - **Constants:** `MAX_SPAWN_DEPTH = 2`, `MAX_TOPICS = 25`, `MAX_EVIDENCE_SOURCES = 5`.
 - **Tests run with `pytest`.** No test may make a network call or a real LLM call except the ones explicitly marked `@pytest.mark.live`, which are deselected by default.
