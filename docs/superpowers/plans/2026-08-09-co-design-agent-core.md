@@ -984,7 +984,6 @@ git commit -m "feat: self-hosted span tracing with JSONL sink and node decorator
 `tests/test_callbacks.py`:
 
 ```python
-from types import SimpleNamespace
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
