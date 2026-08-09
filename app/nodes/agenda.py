@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
@@ -58,7 +59,7 @@ def _dedupe_and_cap(topics: list[Topic]) -> list[Topic]:
 
 def make_agenda_builder(model: Any, settings: Settings, handler: Any | None = None) -> Callable:
     @traced_node("agenda_builder")
-    def agenda_builder(state: DesignState, config: Any) -> dict:
+    def agenda_builder(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         objective = state["objective"]
 
@@ -132,7 +133,7 @@ def apply_agenda_edits(topics: list[Topic], response: str) -> list[Topic]:
 
 
 @traced_node("agenda_review")
-def agenda_review(state: DesignState, config: Any) -> dict:
+def agenda_review(state: DesignState, config: RunnableConfig | None = None) -> dict:
     """Interrupt 1 of 3. The user edits or approves the agenda before any
     design work begins."""
     response = interrupt(

@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from app.config import Settings
@@ -18,7 +19,7 @@ class Evidence(BaseModel):
 
 def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Callable:
     @traced_node("researcher")
-    def researcher(state: DesignState, config: Any) -> dict:
+    def researcher(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
         topic_title = topic.title if topic else "the current topic"

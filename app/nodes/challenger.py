@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
 from app.llm import call_structured
@@ -35,7 +36,7 @@ def make_challenger(model: Any, handler: Any | None = None) -> Callable:
     provable and keeps the agent from arguing in a loop."""
 
     @traced_node("challenger")
-    def challenger(state: DesignState, config: Any) -> dict:
+    def challenger(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
         prompt = CHALLENGER_PROMPT.format(

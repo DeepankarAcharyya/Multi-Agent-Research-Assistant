@@ -1,5 +1,6 @@
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from app.state import DesignState, Option, TopicStatus, topic_by_id
@@ -59,7 +60,7 @@ def _payload(state: DesignState, awaiting: str, prompt: str) -> dict:
 
 
 @traced_node("decision_gate")
-def decision_gate(state: DesignState, config: Any) -> dict:
+def decision_gate(state: DesignState, config: RunnableConfig | None = None) -> dict:
     """Interrupt 2 of 3. Collects the choice and the user's own reasoning.
 
     The rationale is the user's, not the agent's — that is what makes the
@@ -123,7 +124,7 @@ def switch_choice_from_reply(reply: str, options: list[Option]) -> str | None:
 
 
 @traced_node("challenge_gate")
-def challenge_gate(state: DesignState, config: Any) -> dict:
+def challenge_gate(state: DesignState, config: RunnableConfig | None = None) -> dict:
     """Interrupt 3 of 3. The user confirms or switches after the push-back."""
     reply = interrupt(
         {

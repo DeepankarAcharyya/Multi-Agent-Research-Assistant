@@ -2,6 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from app.llm import call_structured
@@ -57,7 +58,7 @@ def make_doc_writer() -> Callable:
     """
 
     @traced_node("doc_writer")
-    def doc_writer(state: DesignState, config: Any) -> dict:
+    def doc_writer(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         if _write(state, tracer):
             tracer.event("doc_written", path=state["doc_path"])
@@ -68,7 +69,7 @@ def make_doc_writer() -> Callable:
 
 def make_finalize(model: Any, handler: Any | None = None) -> Callable:
     @traced_node("finalize")
-    def finalize(state: DesignState, config: Any) -> dict:
+    def finalize(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         topics = [
             t.model_copy(

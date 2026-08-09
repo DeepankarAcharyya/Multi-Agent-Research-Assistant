@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field
 
 from app.llm import StructuredOutputError, call_structured
@@ -62,7 +63,7 @@ def validate_advice(output: AdvisorOutput, allowed_refs: set[str]) -> str | None
 
 def make_advisor(model: Any, handler: Any | None = None) -> Callable:
     @traced_node("advisor")
-    def advisor(state: DesignState, config: Any) -> dict:
+    def advisor(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
         evidence = state.get("current_evidence")

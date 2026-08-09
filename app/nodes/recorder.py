@@ -1,5 +1,6 @@
 from collections.abc import Callable
-from typing import Any
+
+from langchain_core.runnables import RunnableConfig
 
 from app.config import Settings
 from app.kb.loader import load_cards
@@ -19,7 +20,7 @@ from app.trace import get_tracer, traced_node
 
 def make_recorder(settings: Settings) -> Callable:
     @traced_node("recorder")
-    def recorder(state: DesignState, config: Any) -> dict:
+    def recorder(state: DesignState, config: RunnableConfig | None = None) -> dict:
         tracer = get_tracer(config)
         topic_id = state["current_topic_id"] or ""
         topic = topic_by_id(state["topics"], topic_id)
