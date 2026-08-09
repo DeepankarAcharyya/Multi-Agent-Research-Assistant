@@ -74,6 +74,9 @@ class DesignState(TypedDict):
     finalized: bool
     summary: str | None
     build_steps: list[str]
+    user_choice: str | None
+    user_rationale: str | None
+    challenge_text: str | None
 
 
 SPINE_TOPICS: list[Topic] = [
@@ -138,6 +141,9 @@ def new_state(session_id: str, objective: str, doc_path: str) -> DesignState:
         finalized=False,
         summary=None,
         build_steps=[],
+        user_choice=None,
+        user_rationale=None,
+        challenge_text=None,
     )
 
 
