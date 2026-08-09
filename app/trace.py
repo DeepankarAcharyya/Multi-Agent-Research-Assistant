@@ -70,7 +70,10 @@ class JsonlSink:
         try:
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(span.model_dump_json() + "\n")
-        except OSError:
+        except Exception:
+            # Never raise: serialization failures (pydantic), encoding errors (surrogates),
+            # and I/O failures must not kill the session. Observability is important but
+            # not more important than the application staying up.
             pass
 
 

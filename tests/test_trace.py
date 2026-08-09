@@ -49,6 +49,7 @@ def test_span_marks_error_and_reraises():
     with pytest.raises(ValueError):
         with tracer.span(SpanKind.NODE, "advisor"):
             raise ValueError("boom")
+    assert len(sink.spans) == 1
     span = sink.spans[0]
     assert span.status is SpanStatus.ERROR
     assert "boom" in (span.error or "")
@@ -86,6 +87,49 @@ def test_jsonl_sink_appends_one_json_object_per_line(tmp_path):
     lines = path.read_text().strip().splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["name"] == "advisor"
+
+
+def test_jsonl_sink_swallows_write_failures(tmp_path, monkeypatch):
+    """Regression: JsonlSink.write() must never raise on I/O failures."""
+    from pathlib import Path as PathLib
+
+    path = tmp_path / "trace.jsonl"
+    sink = JsonlSink(path)
+    span = Span(
+        session_id="s",
+        span_id="x",
+        seq=1,
+        ts_start=datetime(2026, 1, 1, tzinfo=UTC),
+        kind=SpanKind.NODE,
+        name="test",
+    )
+    # Monkeypatch Path.open to raise OSError (simulates permission error, disk full, etc.)
+    original_open = PathLib.open
+
+    def failing_open(self, *args, **kwargs):
+        raise OSError("Disk full")
+
+    monkeypatch.setattr(PathLib, "open", failing_open)
+    # Must not raise; the call should return normally.
+    sink.write(span)
+
+
+def test_jsonl_sink_swallows_serialization_failures(tmp_path, monkeypatch):
+    """Regression: JsonlSink.write() must never raise on serialization failures."""
+    path = tmp_path / "trace.jsonl"
+    sink = JsonlSink(path)
+    span = Span(
+        session_id="s",
+        span_id="x",
+        seq=1,
+        ts_start=datetime(2026, 1, 1, tzinfo=UTC),
+        kind=SpanKind.NODE,
+        name="test",
+        attributes={"bad_value": object()},  # object() is not JSON-serializable
+    )
+    # Must not raise; the call should return normally.
+    # (If pydantic falls back to str() instead of raising, this test documents that behavior.)
+    sink.write(span)
 
 
 def test_build_tree_reconstructs_nesting_from_flat_spans():
@@ -144,4 +188,5 @@ def test_traced_node_records_errors_without_swallowing_them():
 
     with pytest.raises(RuntimeError):
         advisor({}, {"configurable": {"tracer": tracer}})
+    assert len(sink.spans) == 1
     assert sink.spans[0].status is SpanStatus.ERROR
