@@ -4374,12 +4374,16 @@ class Closing(BaseModel):
 
 
 def _write(state: DesignState, tracer: Any) -> bool:
+    # Catches Exception, not OSError: render_document() runs inside this block
+    # and reads many keys off a plain TypedDict, so a KeyError is reachable and
+    # is not an OSError. Losing a write is fine — the next turn regenerates the
+    # file from state. Losing the session is not.
     try:
         path = Path(state["doc_path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(render_document(state), encoding="utf-8")
         return True
-    except OSError as exc:
+    except Exception as exc:
         tracer.event("fallback_taken", node="doc_writer", reason=f"{type(exc).__name__}: {exc}")
         return False
 
