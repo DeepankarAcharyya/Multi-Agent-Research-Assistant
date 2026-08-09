@@ -3200,7 +3200,13 @@ def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Ca
         citations: list[Citation] = []
         sections: list[str] = []
 
-        cards = match_cards(load_cards(settings.kb_dir), f"{objective}\n{topic_title}")
+        # Curated cards are the stronger evidence, but the bundle must always
+        # keep room for current web sources. Without an explicit KB limit, a
+        # topic matching many cards silently crowds search out of the bundle.
+        kb_limit = max(1, max_sources - 2)
+        cards = match_cards(
+            load_cards(settings.kb_dir), f"{objective}\n{topic_title}", limit=kb_limit
+        )
         for card in cards:
             citations.append(Citation(kind="kb", ref=card.id, title=card.title))
             sections.append(f"### Knowledge card: {card.title} (`{card.id}`)\n{card.body}")
@@ -3214,12 +3220,16 @@ def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Ca
             citations.append(Citation(kind="web", ref=result.url, title=result.title))
             sections.append(f"### Web source: {result.title} (`{result.url}`)\n{result.content}")
 
+        capped = citations[:max_sources]
         return {
             "current_evidence": Evidence(
-                citations=citations[:max_sources],
+                citations=capped,
                 bundle_text="\n\n".join(sections[:max_sources]),
                 degraded=outcome.degraded,
-                card_ids=[c.id for c in cards],
+                # Derived from the capped citations, not from every match: only
+                # cards that actually reached the advisor informed the decision,
+                # and only those may spawn follow-up topics in the recorder.
+                card_ids=[c.ref for c in capped if c.kind == "kb"],
             )
         }
 
