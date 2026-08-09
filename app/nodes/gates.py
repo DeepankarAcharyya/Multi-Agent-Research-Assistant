@@ -3,7 +3,7 @@ from typing import Any
 from langgraph.types import interrupt
 
 from app.state import DesignState, TopicStatus, topic_by_id
-from app.trace import traced_node
+from app.trace import traced_node, get_tracer
 
 MIN_RATIONALE_CHARS = 10
 FINISH_COMMAND = "/finish"
@@ -32,6 +32,20 @@ def parse_decision(response: Any) -> tuple[str, str]:
     return text[:index].strip(), text[index + len(marker) :].strip()
 
 
+def _command(choice: str) -> str | None:
+    """Match a slash command on a whole-token boundary.
+
+    `startswith` would read a legitimate choice like "/finished-migration" as
+    `/finish` and silently end the session, discarding what the user actually
+    chose.
+    """
+    stripped = (choice or "").strip()
+    if not stripped:
+        return None
+    token = stripped.split(maxsplit=1)[0].lower()
+    return token if token in (FINISH_COMMAND, DEFER_COMMAND) else None
+
+
 def _payload(state: DesignState, awaiting: str, prompt: str) -> dict:
     topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
     return {
@@ -56,11 +70,15 @@ def decision_gate(state: DesignState, config: Any) -> dict:
         _payload(state, "topic_decision", "Which option, and why? (/defer, /finish)")
     )
     choice, rationale = parse_decision(response)
+    command = _command(choice)
 
-    if choice.lower().startswith(FINISH_COMMAND):
+    if command == FINISH_COMMAND:
+        # Keep the user's parting words in the trace rather than dropping them;
+        # there is no state field for "why I stopped".
+        get_tracer(config).event("session_finished_by_user", note=rationale or "")
         return {"finalized": True, "user_choice": None}
 
-    if choice.lower().startswith(DEFER_COMMAND):
+    if command == DEFER_COMMAND:
         topics = [
             t.model_copy(
                 update={
