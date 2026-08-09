@@ -114,10 +114,13 @@ def test_jsonl_sink_swallows_write_failures(tmp_path, monkeypatch):
     sink.write(span)
 
 
-def test_jsonl_sink_swallows_serialization_failures(tmp_path, monkeypatch):
-    """Regression: JsonlSink.write() must never raise on serialization failures."""
-    path = tmp_path / "trace.jsonl"
-    sink = JsonlSink(path)
+def test_jsonl_sink_swallows_non_oserror_failures(tmp_path, monkeypatch):
+    """The handler must catch non-OSError failures — this is what `except Exception`
+    buys over `except OSError`. Monkeypatch model_dump_json to raise ValueError."""
+    def boom(self, *args, **kwargs):
+        raise ValueError("cannot serialize this span")
+
+    monkeypatch.setattr(Span, "model_dump_json", boom)
     span = Span(
         session_id="s",
         span_id="x",
@@ -125,11 +128,9 @@ def test_jsonl_sink_swallows_serialization_failures(tmp_path, monkeypatch):
         ts_start=datetime(2026, 1, 1, tzinfo=UTC),
         kind=SpanKind.NODE,
         name="test",
-        attributes={"bad_value": object()},  # object() is not JSON-serializable
     )
-    # Must not raise; the call should return normally.
-    # (If pydantic falls back to str() instead of raising, this test documents that behavior.)
-    sink.write(span)
+    # Must not raise; the handler must catch ValueError (not just OSError).
+    JsonlSink(tmp_path / "trace.jsonl").write(span)
 
 
 def test_build_tree_reconstructs_nesting_from_flat_spans():
