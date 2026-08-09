@@ -2614,13 +2614,15 @@ def test_duplicate_ids_across_sources_are_collapsed(monkeypatch):
 
 
 def test_agenda_is_capped_at_max_topics(monkeypatch):
+    # Priorities start at 1: the model's contract is 1..100, and the cap is
+    # what this test is about, not the bounds.
     agenda = ProposedAgenda(
         topics=[ProposedTopic(id=f"t{i}", title=f"T{i}", why_it_matters="w", priority=i)
-                for i in range(50)]
+                for i in range(1, 51)]
     )
     node = build(monkeypatch, agenda)
     result = node(new_state("s", "obj", "x.md"), config())
-    assert len(result["topics"]) <= MAX_TOPICS
+    assert len(result["topics"]) == MAX_TOPICS
 
 
 def test_topics_come_out_sorted_by_priority(monkeypatch):
