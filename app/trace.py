@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
+from langgraph.errors import GraphBubbleUp
 from pydantic import BaseModel, Field
 
 
@@ -64,7 +65,14 @@ class JsonlSink:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            # Same contract as write(): a read-only runs/ dir, a full volume,
+            # or a plain file sitting where a directory should be must not
+            # kill the session before it even starts over a telemetry reason.
+            # write() will independently no-op on every call after this.
+            pass
 
     def write(self, span: Span) -> None:
         try:
@@ -117,6 +125,16 @@ class Tracer:
         self._stack.append(span.span_id)
         try:
             yield span
+        except GraphBubbleUp:
+            # GraphInterrupt (raised by `interrupt()`) and friends are
+            # LangGraph control flow, not application errors: every
+            # interrupting node raises one to pause, then gets replayed on
+            # resume. Marking these `status=error` produced a false error on
+            # every single interrupt (and interrupting nodes were recorded
+            # twice: once as this phantom error, once as the real replayed
+            # `ok`) — which dominates the error-rate metric that exists to
+            # catch actual silent degradation. Let it propagate untouched.
+            raise
         except Exception as exc:
             span.status = SpanStatus.ERROR
             span.error = f"{type(exc).__name__}: {exc}"

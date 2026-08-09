@@ -25,6 +25,16 @@ def make_recorder(settings: Settings) -> Callable:
         topic_id = state["current_topic_id"] or ""
         topic = topic_by_id(state["topics"], topic_id)
         if topic is None or not state.get("user_choice"):
+            # A no-op here silently discards whatever research/advisor work was
+            # already spent on this topic and re-runs the same interrupt with no
+            # message. Emit the loss as a trace event so it is measurable instead
+            # of invisible.
+            tracer.event(
+                "fallback_taken",
+                node="recorder",
+                reason="empty user_choice" if topic is not None else "unknown topic_id",
+                topic_id=topic_id,
+            )
             return {}
 
         recommended = state.get("current_recommendation") or ""

@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage

@@ -87,3 +87,22 @@ def test_switch_choice_returns_none_on_plain_confirmation():
 
 def test_switch_choice_returns_none_on_empty_reply():
     assert switch_choice_from_reply("", [Option(name="X", pros=[], cons=[], when_to_pick="")]) is None
+
+
+def test_switch_choice_treats_a_negated_mention_as_confirmation_not_a_switch():
+    # "anything but SQLite" / "not Postgres" name the option only to reject
+    # it. A bare substring match would read these as switching TO the named
+    # option and write it into the design document and Accepted Risks.
+    options = [Option(name="Postgres", pros=[], cons=[], when_to_pick=""),
+               Option(name="SQLite", pros=[], cons=[], when_to_pick="")]
+    assert switch_choice_from_reply("anything but SQLite", options) is None
+    assert switch_choice_from_reply("not Postgres, obviously", options) is None
+    assert switch_choice_from_reply("I'll take anything except SQLite", options) is None
+
+
+def test_switch_choice_still_switches_on_a_plain_mention():
+    # The negation guard must not swallow the ordinary switch case.
+    options = [Option(name="Postgres", pros=[], cons=[], when_to_pick=""),
+               Option(name="SQLite", pros=[], cons=[], when_to_pick="")]
+    assert switch_choice_from_reply("let's use SQLite", options) == "SQLite"
+    assert switch_choice_from_reply("fine, Postgres then", options) == "Postgres"

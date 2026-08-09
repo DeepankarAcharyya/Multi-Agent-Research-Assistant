@@ -91,5 +91,8 @@ def test_build_steps_are_a_placeholder_until_finalized():
 
 
 def test_render_is_deterministic():
-    state = sample_state()
-    assert render_document(state) == render_document(state)
+    # Two independently-constructed states built from equal data (not the
+    # same object reused) must render identically — render_document is a
+    # pure function of state's *values*, with no dependence on object
+    # identity, insertion order side effects, or hidden mutable state.
+    assert render_document(sample_state()) == render_document(sample_state())

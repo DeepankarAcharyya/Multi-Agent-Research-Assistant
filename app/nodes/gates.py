@@ -71,6 +71,24 @@ def decision_gate(state: DesignState, config: RunnableConfig | None = None) -> d
         _payload(state, "topic_decision", "Which option, and why? (/defer, /finish)")
     )
     choice, rationale = parse_decision(response)
+
+    # An empty choice must not fall through: parse_decision("") -> ("", "") passes
+    # _command's empty check, the rationale loop below can still be satisfied on
+    # its own, and the node would return user_choice="" — which the recorder's
+    # `not state.get("user_choice")` guard silently no-ops on. That throws away a
+    # completed research/advisor cycle with no message and no trace event. Keep
+    # re-interrupting until there is an actual choice, exactly as the rationale
+    # loop already does for the rationale.
+    while not choice:
+        response = interrupt(
+            _payload(
+                state,
+                "topic_decision",
+                "I didn't catch an option. Which one are you choosing? (/defer, /finish)",
+            )
+        )
+        choice, rationale = parse_decision(response)
+
     command = _command(choice)
 
     if command == FINISH_COMMAND:
@@ -109,16 +127,31 @@ def decision_gate(state: DesignState, config: RunnableConfig | None = None) -> d
     return {"user_choice": choice, "user_rationale": rationale}
 
 
+NEGATIONS = ("not", "but", "except", "besides", "anything but", "rather than", "instead of")
+
+
+def _preceded_by_negation(text: str, match_start: int) -> bool:
+    """True when the words immediately before the matched option name negate
+    it, e.g. 'anything but SQLite' or 'not Postgres'. A bare substring match
+    would otherwise read that as switching TO the named option."""
+    prefix = text[:match_start]
+    return any(prefix.rstrip().endswith(negation) for negation in NEGATIONS)
+
+
 def switch_choice_from_reply(reply: str, options: list[Option]) -> str | None:
     """Return the option the user switched to, or None if they confirmed.
 
-    Longest name first so 'Postgres read replica' wins over 'Postgres'.
+    Longest name first so 'Postgres read replica' wins over 'Postgres'. A
+    match immediately preceded by a negation ('not', 'anything but', ...)
+    is treated as a confirmation of the current choice, not a switch.
     """
     text = (reply or "").lower()
     if not text:
         return None
     for option in sorted(options, key=lambda o: -len(o.name)):
-        if option.name.lower() in text:
+        name = option.name.lower()
+        index = text.find(name)
+        if index != -1 and not _preceded_by_negation(text, index):
             return option.name
     return None
 
@@ -137,5 +170,9 @@ def challenge_gate(state: DesignState, config: RunnableConfig | None = None) -> 
     )
     switched = switch_choice_from_reply(str(reply or ""), state["current_options"])
     if switched and switched != state.get("user_choice"):
-        return {"user_choice": switched}
+        # challenge_text was written about the PREVIOUS choice; leaving it
+        # intact would attach the abandoned option's risk to the new one in
+        # the Accepted Risks section. Clear it so the recorder falls back to
+        # current_consequence, which is about the topic rather than an option.
+        return {"user_choice": switched, "challenge_text": None}
     return {}

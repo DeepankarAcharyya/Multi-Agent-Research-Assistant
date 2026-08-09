@@ -39,7 +39,7 @@ _No sources retrieved for this topic._
 
 ## Accepted Risks
 
-- **Failure modes** — chose *SQLite instead, single writer* over the recommended *Postgres*. Flagged: SQLite serializes writes; with 8 workers this becomes writer lock contention before 200 writes/sec. Accepted because: Keeping the deployment to one box for now.
+- **Failure modes** — chose *SQLite instead, single writer* over the recommended *Postgres*. Flagged: SQLite serializes writes; with 8 workers this becomes writer lock contention before 200 writes/sec. — Accepted because: Keeping the deployment to one box for now.
 
 ## Build Steps
 

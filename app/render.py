@@ -60,7 +60,7 @@ def _accepted_risks(decisions: list[DecisionRecord]) -> str | None:
         lines.append(
             f"- **{record.topic_title}** — chose *{record.user_chose}* over the "
             f"recommended *{record.agent_recommended}*. Flagged: {record.risk_accepted} "
-            f"Accepted because: {record.rationale}"
+            f"— Accepted because: {record.rationale}"
         )
     return "\n".join(lines)
 

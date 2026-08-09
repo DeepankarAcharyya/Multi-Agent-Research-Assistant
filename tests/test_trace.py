@@ -191,3 +191,60 @@ def test_traced_node_records_errors_without_swallowing_them():
         advisor({}, {"configurable": {"tracer": tracer}})
     assert len(sink.spans) == 1
     assert sink.spans[0].status is SpanStatus.ERROR
+
+
+def test_graph_interrupt_bubbling_through_a_span_is_not_marked_error():
+    """Finding 3 regression. `interrupt()` raises GraphInterrupt to pause the
+    graph — that is control flow, not an application error. Before this fix
+    every single interrupt in a session produced a phantom `status=error`
+    span whose `error` field was the entire serialized interrupt payload,
+    which dominated the error-rate metric that exists to catch real silent
+    degradation."""
+    from langgraph.errors import GraphInterrupt
+
+    tracer, sink = make_tracer()
+    payload = {"awaiting": "agenda_approval", "agenda": [{"id": "constraints"}]}
+    with pytest.raises(GraphInterrupt):
+        with tracer.span(SpanKind.NODE, "agenda_review"):
+            raise GraphInterrupt([payload])
+
+    assert len(sink.spans) == 1
+    span = sink.spans[0]
+    assert span.status is SpanStatus.OK
+    assert span.error is None
+
+
+def test_a_plain_exception_through_a_span_is_still_marked_error():
+    """The GraphBubbleUp carve-out must not swallow real errors — only
+    LangGraph's own control-flow exceptions are exempt."""
+    tracer, sink = make_tracer()
+    with pytest.raises(ValueError):
+        with tracer.span(SpanKind.NODE, "advisor"):
+            raise ValueError("boom")
+    assert sink.spans[0].status is SpanStatus.ERROR
+    assert "boom" in (sink.spans[0].error or "")
+
+
+def test_jsonl_sink_init_swallows_a_failing_mkdir(tmp_path, monkeypatch):
+    """Finding 4 regression. JsonlSink promises 'Never raises' but only
+    write() was guarded; __init__'s mkdir was not, and SessionService.start()
+    constructs the sink before a session does anything else. A read-only
+    runs/ dir must not kill the session for a telemetry reason."""
+    from pathlib import Path as PathLib
+
+    def failing_mkdir(self, *args, **kwargs):
+        raise OSError("Read-only file system")
+
+    monkeypatch.setattr(PathLib, "mkdir", failing_mkdir)
+
+    sink = JsonlSink(tmp_path / "runs" / "sess" / "trace.jsonl")  # must not raise
+
+    span = Span(
+        session_id="s",
+        span_id="x",
+        seq=1,
+        ts_start=datetime(2026, 1, 1, tzinfo=UTC),
+        kind=SpanKind.NODE,
+        name="test",
+    )
+    sink.write(span)  # must not raise either, and the directory still won't exist
