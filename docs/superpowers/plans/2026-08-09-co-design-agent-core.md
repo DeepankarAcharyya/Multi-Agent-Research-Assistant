@@ -845,7 +845,9 @@ class Tracer:
     def current_span_id(self) -> str | None:
         return self._stack[-1] if self._stack else None
 
-    def _next_seq(self) -> int:
+    def next_seq(self) -> int:
+        """Public: the callback handler builds spans of its own and needs
+        to draw from the same monotonic sequence."""
         self._seq += 1
         return self._seq
 
@@ -855,7 +857,7 @@ class Tracer:
             session_id=self.session_id,
             span_id=self._id_factory(),
             parent_span_id=self.current_span_id,
-            seq=self._next_seq(),
+            seq=self.next_seq(),
             ts_start=self._clock(),
             kind=kind,
             name=name,
@@ -882,7 +884,7 @@ class Tracer:
                 session_id=self.session_id,
                 span_id=self._id_factory(),
                 parent_span_id=self.current_span_id,
-                seq=self._next_seq(),
+                seq=self.next_seq(),
                 ts_start=now,
                 ts_end=now,
                 kind=SpanKind.NODE,
@@ -1101,7 +1103,7 @@ class TraceCallbackHandler(BaseCallbackHandler):
             session_id=self.tracer.session_id,
             span_id=uuid4().hex,
             parent_span_id=self.tracer.current_span_id,
-            seq=self.tracer._next_seq(),
+            seq=self.tracer.next_seq(),
             ts_start=datetime.now(UTC),
             kind=kind,
             name=name,
@@ -4647,10 +4649,25 @@ class SessionService:
         self.graph = build_graph(self._nodes(), checkpointer=self.checkpointer)
 
     def _sqlite_checkpointer(self) -> Any:
+        """Own the connection explicitly rather than entering the
+        `from_conn_string` context manager and never exiting it — the
+        service outlives any `with` block."""
+        import sqlite3
+
         from langgraph.checkpoint.sqlite import SqliteSaver
 
         self.settings.checkpoint_db.parent.mkdir(parents=True, exist_ok=True)
-        return SqliteSaver.from_conn_string(str(self.settings.checkpoint_db)).__enter__()
+        self._conn = sqlite3.connect(
+            str(self.settings.checkpoint_db), check_same_thread=False
+        )
+        return SqliteSaver(self._conn)
+
+    def close(self) -> None:
+        """Release the checkpointer connection. Safe to call more than once."""
+        conn = getattr(self, "_conn", None)
+        if conn is not None:
+            conn.close()
+            self._conn = None
 
     def _nodes(self) -> dict[str, Any]:
         return {
