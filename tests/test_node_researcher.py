@@ -88,3 +88,41 @@ def test_researcher_runs_inside_a_node_span(monkeypatch):
     node = build(monkeypatch, SearchOutcome())
     node(state_with_topic(), config(sink))
     assert any(s.kind is SpanKind.NODE and s.name == "researcher" for s in sink.spans)
+
+
+def test_card_ids_only_contains_ids_from_capped_citations(monkeypatch):
+    # Create 6 KB cards that will all match the topic
+    cards = [
+        KBCard(id=f"card-{i}", triggers=["webhook"], spawns_topics=[],
+               title=f"Card {i}", body=f"Content {i}", path="x")
+        for i in range(6)
+    ]
+    monkeypatch.setattr("app.nodes.researcher.load_cards", lambda _dir: cards)
+    # With max_sources=3, KB limit becomes max(1, 3-2) = 1, so only 1 card is used
+    node = make_researcher(FakeSearch(SearchOutcome()),
+                           Settings(anthropic_api_key="k"), max_sources=3)
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    # card_ids should only contain the one card that made it into citations
+    assert len(evidence.card_ids) == 1
+    assert evidence.card_ids[0] in [c.ref for c in evidence.citations if c.kind == "kb"]
+    # Verify card_ids is shorter than the full match list
+    assert len(evidence.card_ids) < len(cards)
+
+
+def test_web_results_included_even_with_many_matched_cards(monkeypatch):
+    # Create many KB cards that match the topic
+    cards = [
+        KBCard(id=f"card-{i}", triggers=["webhook"], spawns_topics=[],
+               title=f"Card {i}", body=f"Content {i}", path="x")
+        for i in range(10)
+    ]
+    # Also provide web results
+    web_results = [SearchResult(title=f"Web {i}", url=f"https://e/{i}", content="body")
+                   for i in range(3)]
+    monkeypatch.setattr("app.nodes.researcher.load_cards", lambda _dir: cards)
+    node = make_researcher(FakeSearch(SearchOutcome(results=web_results)),
+                           Settings(anthropic_api_key="k"), max_sources=5)
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    # Should have at least one web result in the returned citations
+    web_citations = [c for c in evidence.citations if c.kind == "web"]
+    assert len(web_citations) > 0
