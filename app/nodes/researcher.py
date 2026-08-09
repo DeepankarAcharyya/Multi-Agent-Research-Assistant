@@ -1,0 +1,53 @@
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from app.config import Settings
+from app.kb.loader import load_cards, match_cards
+from app.state import Citation, DesignState, topic_by_id
+from app.trace import get_tracer, traced_node
+
+
+class Evidence(BaseModel):
+    citations: list[Citation] = Field(default_factory=list)
+    bundle_text: str = ""
+    degraded: bool = False
+    card_ids: list[str] = Field(default_factory=list)
+
+
+def make_researcher(search: Any, settings: Settings, max_sources: int = 5) -> Callable:
+    @traced_node("researcher")
+    def researcher(state: DesignState, config: Any) -> dict:
+        tracer = get_tracer(config)
+        topic = topic_by_id(state["topics"], state["current_topic_id"] or "")
+        topic_title = topic.title if topic else "the current topic"
+        objective = state["objective"]
+
+        citations: list[Citation] = []
+        sections: list[str] = []
+
+        cards = match_cards(load_cards(settings.kb_dir), f"{objective}\n{topic_title}")
+        for card in cards:
+            citations.append(Citation(kind="kb", ref=card.id, title=card.title))
+            sections.append(f"### Knowledge card: {card.title} (`{card.id}`)\n{card.body}")
+
+        outcome = search.search(f"{objective} — {topic_title}", max_results=max_sources)
+        if outcome.degraded:
+            tracer.event(
+                "fallback_taken", node="researcher", reason=outcome.error or "search degraded"
+            )
+        for result in outcome.results:
+            citations.append(Citation(kind="web", ref=result.url, title=result.title))
+            sections.append(f"### Web source: {result.title} (`{result.url}`)\n{result.content}")
+
+        return {
+            "current_evidence": Evidence(
+                citations=citations[:max_sources],
+                bundle_text="\n\n".join(sections[:max_sources]),
+                degraded=outcome.degraded,
+                card_ids=[c.id for c in cards],
+            )
+        }
+
+    return researcher

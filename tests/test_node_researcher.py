@@ -1,0 +1,90 @@
+from app.config import Settings
+from app.kb.loader import KBCard
+from app.nodes.researcher import make_researcher
+from app.state import Topic, new_state
+from app.tools.tavily import SearchOutcome, SearchResult
+from app.trace import MemorySink, SpanKind, Tracer
+
+
+class FakeSearch:
+    def __init__(self, outcome):
+        self.outcome = outcome
+        self.queries = []
+
+    def search(self, query, max_results=5):
+        self.queries.append(query)
+        return self.outcome
+
+
+def state_with_topic():
+    state = new_state("s", "Build a webhook receiver", "x.md")
+    state["topics"] = [Topic(id="a", title="Delivery guarantees", why_it_matters="w")]
+    state["current_topic_id"] = "a"
+    return state
+
+
+def config(sink=None):
+    return {"configurable": {"tracer": Tracer("s", sink or MemorySink())}}
+
+
+def build(monkeypatch, outcome, cards=()):
+    monkeypatch.setattr("app.nodes.researcher.load_cards", lambda _dir: list(cards))
+    return make_researcher(FakeSearch(outcome), Settings(anthropic_api_key="k"))
+
+
+def test_web_results_become_citations(monkeypatch):
+    outcome = SearchOutcome(results=[SearchResult(title="T", url="https://e/1", content="body")])
+    node = build(monkeypatch, outcome)
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    assert evidence.citations[0].kind == "web"
+    assert evidence.citations[0].ref == "https://e/1"
+    assert evidence.degraded is False
+
+
+def test_kb_cards_become_citations_and_enter_the_bundle(monkeypatch):
+    card = KBCard(id="polling-vs-push", triggers=["webhook"], spawns_topics=[],
+                  title="Polling versus push", body="## Axes\nfreshness", path="x")
+    node = build(monkeypatch, SearchOutcome(), cards=[card])
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    assert any(c.kind == "kb" and c.ref == "polling-vs-push" for c in evidence.citations)
+    assert "freshness" in evidence.bundle_text
+    assert evidence.card_ids == ["polling-vs-push"]
+
+
+def test_search_query_combines_objective_and_topic(monkeypatch):
+    search = FakeSearch(SearchOutcome())
+    monkeypatch.setattr("app.nodes.researcher.load_cards", lambda _dir: [])
+    node = make_researcher(search, Settings(anthropic_api_key="k"))
+    node(state_with_topic(), config())
+    assert "webhook receiver" in search.queries[0]
+    assert "Delivery guarantees" in search.queries[0]
+
+
+def test_degraded_search_still_produces_evidence(monkeypatch):
+    node = build(monkeypatch, SearchOutcome(degraded=True, error="rate limited"))
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    assert evidence.degraded is True
+    assert evidence.citations == []
+
+
+def test_degradation_emits_a_trace_event(monkeypatch):
+    sink = MemorySink()
+    node = build(monkeypatch, SearchOutcome(degraded=True, error="rate limited"))
+    node(state_with_topic(), config(sink))
+    assert any(s.name == "fallback_taken" for s in sink.spans)
+
+
+def test_evidence_is_capped_at_max_sources(monkeypatch):
+    results = [SearchResult(title=f"t{i}", url=f"https://e/{i}", content="c") for i in range(20)]
+    monkeypatch.setattr("app.nodes.researcher.load_cards", lambda _dir: [])
+    node = make_researcher(FakeSearch(SearchOutcome(results=results)),
+                           Settings(anthropic_api_key="k"), max_sources=3)
+    evidence = node(state_with_topic(), config())["current_evidence"]
+    assert len(evidence.citations) == 3
+
+
+def test_researcher_runs_inside_a_node_span(monkeypatch):
+    sink = MemorySink()
+    node = build(monkeypatch, SearchOutcome())
+    node(state_with_topic(), config(sink))
+    assert any(s.kind is SpanKind.NODE and s.name == "researcher" for s in sink.spans)

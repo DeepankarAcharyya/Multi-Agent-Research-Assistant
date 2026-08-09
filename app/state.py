@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
@@ -68,6 +68,7 @@ class DesignState(TypedDict):
     current_options: list[Option]
     current_recommendation: str | None
     current_consequence: str | None
+    current_evidence: Any | None
     transcript: Annotated[list[AnyMessage], add_messages]
     challenge_issued: bool
     doc_path: str
@@ -135,6 +136,7 @@ def new_state(session_id: str, objective: str, doc_path: str) -> DesignState:
         current_options=[],
         current_recommendation=None,
         current_consequence=None,
+        current_evidence=None,
         transcript=[],
         challenge_issued=False,
         doc_path=doc_path,
